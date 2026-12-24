@@ -113,6 +113,8 @@ model User {
   isActive     Boolean  @default(true)
   /// Tokens issued before this moment are rejected
   passwordChangedAt DateTime?
+  /// Admins only: lets them set a new password when the old one is forgotten
+  recoveryCodeHash String?
   branchId     String?
   branch       Branch?  @relation(fields: [branchId], references: [id])
   createdAt    DateTime @default(now())

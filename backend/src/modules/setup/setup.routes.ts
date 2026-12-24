@@ -54,7 +54,9 @@ router.post('/', async (req, res, next) => {
         },
       });
     });
-    res.status(201).json({ success: true, data: await authService.login(body) });
+    const session = await authService.login(body);
+    const { recoveryCode } = await authService.newRecoveryCode(session.user.id, body.password);
+    res.status(201).json({ success: true, data: { ...session, recoveryCode } });
   } catch (err) {
     next(err);
   }

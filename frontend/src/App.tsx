@@ -67,6 +67,9 @@ export default function App() {
 
 function SignIn({ message, onSignedIn }: { message: string; onSignedIn: (token: string, user: User) => void }) {
   const [setup, setSetup] = useState(false)
+  const [forgot, setForgot] = useState(false)
+  const [code, setCode] = useState('')
+  const [saved, setSaved] = useState<{ token: string; user: User; recoveryCode: string } | null>(null)
   const [error, setError] = useState(message)
   const [busy, setBusy] = useState(false)
   const [f, setF] = useState({ email: '', password: '', shopName: '', firstName: '', phone: '', address: '', currencyCode: 'PKR', currencySymbol: 'Rs', taxRate: '0' })
@@ -81,8 +84,12 @@ function SignIn({ message, onSignedIn }: { message: string; onSignedIn: (token: 
       const { email, password, ...shop } = f
       const res = setup
         ? await api.post('/setup', { ...shop, email, password, taxRate: Number(shop.taxRate || 0) })
-        : await api.post('/auth/login', { email, password })
-      onSignedIn(res.token, res.user)
+        : forgot
+          ? await api.post('/auth/recover', { email, recoveryCode: code, newPassword: password })
+          : await api.post('/auth/login', { email, password })
+      // A new code must be written down before going on
+      if (res.recoveryCode) setSaved(res)
+      else onSignedIn(res.token, res.user)
     } catch (err) {
       setError(errorText(err))
     } finally {
@@ -90,11 +97,25 @@ function SignIn({ message, onSignedIn }: { message: string; onSignedIn: (token: 
     }
   }
 
+  const change = (to: boolean) => { setForgot(to); setError(''); setCode(''); setF({ ...f, password: '' }) }
+
+  if (saved) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-100 p-4">
+        <div className="bg-white p-8 rounded-xl shadow-lg w-full max-w-md space-y-4">
+          <h1 className="text-xl font-bold text-slate-800">Your recovery code</h1>
+          <CodeBox code={saved.recoveryCode} />
+          <Button variant="primary" className="w-full" onClick={() => onSignedIn(saved.token, saved.user)}>I have written it down</Button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="min-h-screen flex items-center justify-center bg-slate-100 p-4">
       <div className="bg-white p-8 rounded-xl shadow-lg w-full max-w-md">
         <h1 className="text-2xl font-bold text-slate-800 mb-1">Enterprise POS</h1>
-        <p className="text-slate-500 mb-6 text-sm">{setup ? 'Welcome! Set up your shop and your own account.' : 'Sign in to start'}</p>
+        <p className="text-slate-500 mb-6 text-sm">{setup ? 'Welcome! Set up your shop and your own account.' : forgot ? 'Set a new password with your recovery code.' : 'Sign in to start'}</p>
         <form onSubmit={submit} className="space-y-4">
           {setup && (
             <>
@@ -110,11 +131,18 @@ function SignIn({ message, onSignedIn }: { message: string; onSignedIn: (token: 
             </>
           )}
           <Field label="Email" type="email" autoComplete="username" required {...text('email')} />
-          <Field label="Password" type="password" autoComplete={setup ? 'new-password' : 'current-password'} minLength={setup ? 8 : undefined}
-            hint={setup ? 'At least 8 characters. Keep it safe.' : undefined} required {...text('password')} />
+          {forgot && <Field label="Recovery code" required autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} />}
+          <Field key={forgot ? 'new' : 'old'} label={forgot ? 'New password' : 'Password'} type="password" autoComplete={setup || forgot ? 'new-password' : 'current-password'}
+            minLength={setup || forgot ? 8 : undefined} hint={setup || forgot ? 'At least 8 characters. Keep it safe.' : undefined} required {...text('password')} />
           {error && <p role="alert" className="text-red-600 text-sm">{error}</p>}
-          <Button type="submit" variant="primary" className="w-full" disabled={busy}>{busy ? 'Please wait…' : setup ? 'Create my shop' : 'Sign In'}</Button>
+          <Button type="submit" variant="primary" className="w-full" disabled={busy}>{busy ? 'Please wait…' : setup ? 'Create my shop' : forgot ? 'Save new password' : 'Sign In'}</Button>
         </form>
+        {!setup && (
+          <div className="mt-4 text-center text-sm">
+            <button type="button" className="text-blue-600 hover:underline" onClick={() => change(!forgot)}>{forgot ? 'Back to sign in' : 'Forgot password?'}</button>
+            {forgot && <p className="text-xs text-slate-500 mt-2">No code? An admin can set your password under Settings. If you are the only admin, run reset-password.ps1 on the POS computer.</p>}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -132,7 +160,7 @@ function Shell({ user, onSignOut }: { user: User; onSignOut: () => void }) {
   const [online, setOnline] = useState(true)
   const [pending, setPending] = useState<PendingSale[]>([])
   const [receipt, setReceipt] = useState<ReceiptData | null>(null)
-  const [dialog, setDialog] = useState<'open' | 'close' | 'password' | 'queue' | null>(null)
+  const [dialog, setDialog] = useState<'open' | 'close' | 'password' | 'recovery' | 'queue' | null>(null)
   const sells = views.includes('pos')
 
   const branch = branches.find((b) => b.id === branchId) ?? null
@@ -256,7 +284,8 @@ function Shell({ user, onSignOut }: { user: User; onSignOut: () => void }) {
 
       {dialog === 'open' && <OpenRegister ctx={ctx} onClose={() => setDialog(null)} onDone={registerChanged} />}
       {dialog === 'close' && register && <CloseRegister ctx={ctx} register={register} onClose={() => setDialog(null)} onDone={() => registerChanged(null)} />}
-      {dialog === 'password' && <ChangePassword ctx={ctx} onClose={() => setDialog(null)} />}
+      {dialog === 'password' && <ChangePassword ctx={ctx} onClose={() => setDialog(null)} onRecovery={() => setDialog('recovery')} />}
+      {dialog === 'recovery' && <RecoveryCode onClose={() => setDialog(null)} />}
       {dialog === 'queue' && <Queue sales={pending} canDelete={user.role === 'ADMIN' || user.role === 'MANAGER'} onRetry={sync} onClose={() => setDialog(null)} />}
       {receipt && <Receipt ctx={ctx} receipt={receipt} onClose={() => setReceipt(null)} />}
     </div>
@@ -289,7 +318,35 @@ function CloseRegister({ ctx, register, onClose, onDone }: { ctx: Ctx; register:
   )
 }
 
-function ChangePassword({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
+function CodeBox({ code }: { code: string }) {
+  return (
+    <>
+      <p data-testid="recovery-code" className="font-mono text-xl text-center tracking-wider bg-amber-50 border border-amber-200 rounded-lg py-3 select-all">{code}</p>
+      <p className="text-sm text-slate-600">Write it on paper and keep it safe, away from the till. With it you can set a new password if you forget yours. It is shown only now, and anyone who has it can take over your account.</p>
+    </>
+  )
+}
+
+function RecoveryCode({ onClose }: { onClose: () => void }) {
+  const [current, setCurrent] = useState('')
+  const [code, setCode] = useState('')
+  if (code) {
+    return (
+      <Modal title="Your recovery code" onClose={onClose}>
+        <div className="space-y-3"><CodeBox code={code} /><Button variant="primary" className="w-full" onClick={onClose}>I have written it down</Button></div>
+      </Modal>
+    )
+  }
+  return (
+    <FormModal title="New recovery code" submit="Make code" onClose={onClose}
+      onSubmit={async () => setCode((await api.post('/auth/recovery-code', { currentPassword: current })).recoveryCode)}>
+      <p className="text-sm text-slate-600">An older code stops working.</p>
+      <Field label="Current password" type="password" autoComplete="current-password" required autoFocus value={current} onChange={(e) => setCurrent(e.target.value)} />
+    </FormModal>
+  )
+}
+
+function ChangePassword({ ctx, onClose, onRecovery }: { ctx: Ctx; onClose: () => void; onRecovery: () => void }) {
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   return (
@@ -302,6 +359,9 @@ function ChangePassword({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
       }}>
       <Field label="Current password" type="password" autoComplete="current-password" required autoFocus value={current} onChange={(e) => setCurrent(e.target.value)} />
       <Field label="New password" type="password" autoComplete="new-password" minLength={8} required hint="At least 8 characters" value={next} onChange={(e) => setNext(e.target.value)} />
+      {ctx.user.role === 'ADMIN' && (
+        <button type="button" className="text-sm text-blue-600 hover:underline" onClick={onRecovery}>Make a recovery code, for when you forget your password</button>
+      )}
     </FormModal>
   )
 }

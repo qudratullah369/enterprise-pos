@@ -288,3 +288,30 @@ describe('reports and input checks', () => {
     expect(cashierId).toBeTruthy();
   });
 });
+
+describe('forgotten password', () => {
+  const recover = (email: string, recoveryCode: string, newPassword = 'brand-new-pass') =>
+    call(null, 'POST', '/auth/recover', { email, recoveryCode, newPassword });
+
+  it('an admin sets a new one with the recovery code, which works once', async () => {
+    const email = 'boss2@test.local';
+    await call(admin, 'POST', '/users', { email, firstName: 'B', lastName: '', role: 'ADMIN', branchId: main, password: PASSWORD });
+    const token = await signIn(email);
+    expect((await call(token, 'POST', '/auth/recovery-code', { currentPassword: 'wrong-one' })).status).toBe(400);
+    const code = (await call(token, 'POST', '/auth/recovery-code', { currentPassword: PASSWORD })).data.recoveryCode as string;
+    expect(code).toMatch(/^([A-Z2-9]{4}-){3}[A-Z2-9]{4}$/);
+
+    expect((await recover(email, 'AAAA-BBBB-CCCC-DDDD')).status).toBe(400);
+    const done = await recover(email, code.toLowerCase().replace(/-/g, ' '));
+    expect(done.status).toBe(200);
+    expect(done.data.recoveryCode).not.toBe(code);
+    expect(await signIn(email)).toBeUndefined();
+    expect(await signIn(email, 'brand-new-pass')).toBeTruthy();
+    expect((await recover(email, code)).status).toBe(400);
+  });
+
+  it('is for admins only', async () => {
+    expect((await call(cashier, 'POST', '/auth/recovery-code', { currentPassword: PASSWORD })).status).toBe(403);
+    expect((await recover('cashier@test.local', 'AAAA-BBBB-CCCC-DDDD')).status).toBe(400);
+  });
+});

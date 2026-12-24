@@ -18,7 +18,9 @@ Keep the window open while selling; Ctrl+C stops the POS. After an update of the
 
 ### Forgotten password
 
-An admin can set a new password for any staff member under **Settings**. When no admin can sign in, run this on the computer that has the POS, and type the new password when asked:
+**Admins** get a recovery code when the shop is set up; write it down. **Forgot password?** on the sign-in page then sets a new password without the old one, and shows a new code. Make a code at any time under **Password** (top right).
+
+An admin can also set a new password for any staff member under **Settings**. Without a code and with no admin able to sign in, run this on the computer that has the POS, and type the new password when asked:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\reset-password.ps1

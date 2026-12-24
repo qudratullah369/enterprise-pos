@@ -6,6 +6,7 @@ const OWNER = { email: 'owner@shop.test', password: 'owner-pass-1' }
 const CASHIER = { email: 'cashier@shop.test', password: 'cashier-pass-1' }
 let page: Page
 const errors: string[] = []
+let recoveryCode = ''
 
 const nav = (name: string) => page.getByRole('navigation').getByRole('button', { name, exact: true }).click()
 const dialog = () => page.getByRole('dialog')
@@ -37,6 +38,8 @@ test('sets up the shop on first start', async () => {
   await page.getByRole('button', { name: 'Hide password' }).click()
   await expect(password).toHaveAttribute('type', 'password')
   await page.getByRole('button', { name: 'Create my shop' }).click()
+  recoveryCode = (await page.getByTestId('recovery-code').textContent())!
+  await page.getByRole('button', { name: 'I have written it down' }).click()
   await expect(page.getByRole('button', { name: 'Terminal' })).toBeVisible()
 })
 
@@ -164,4 +167,23 @@ test('the owner sees the day in the reports', async () => {
   await page.setViewportSize({ width: 390, height: 800 })
   await page.screenshot({ path: 'test-results/terminal-phone.png', fullPage: true })
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+})
+
+test('lets the owner back in with the recovery code when the password is forgotten', async () => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.getByRole('button', { name: 'Logout' }).click()
+  await page.getByRole('button', { name: 'Forgot password?' }).click()
+  await page.getByLabel('Email').fill(OWNER.email)
+  await page.getByLabel('Recovery code').fill('AAAA-BBBB-CCCC-DDDD')
+  await page.getByLabel('New password', { exact: true }).fill('owner-pass-2')
+  await page.getByRole('button', { name: 'Save new password' }).click()
+  await expect(page.getByRole('alert')).toContainText('recovery code is wrong')
+  await page.getByLabel('Recovery code').fill(recoveryCode.toLowerCase())
+  await page.screenshot({ path: 'test-results/forgot.png' })
+  await page.getByRole('button', { name: 'Save new password' }).click()
+  await expect(page.getByTestId('recovery-code')).not.toHaveText(recoveryCode)
+  await page.getByRole('button', { name: 'I have written it down' }).click()
+  await page.getByRole('button', { name: 'Logout' }).click()
+  await signIn({ ...OWNER, password: 'owner-pass-2' })
+  await expect(page.getByRole('button', { name: 'Terminal' })).toBeVisible()
 })

@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { passwordSchema } from '../../shared/validation.js';
 import { authService } from './auth.service.js';
-import { authenticate } from '../../middleware/auth.middleware.js';
+import { authenticate, authorize } from '../../middleware/auth.middleware.js';
+import { Role } from '@prisma/client';
 import { AppError } from '../../shared/errors/AppError.js';
 
 const router = Router();
@@ -58,6 +59,39 @@ router.post('/change-password', authenticate, async (req, res, next) => {
   try {
     const body = z.object({ currentPassword: z.string().min(1), newPassword: passwordSchema }).parse(req.body);
     const data = await authService.changePassword(req.user!.userId, body.currentPassword, body.newPassword);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/recovery-code', authenticate, authorize(Role.ADMIN), async (req, res, next) => {
+  try {
+    const body = z.object({ currentPassword: z.string().min(1).max(200) }).parse(req.body);
+    const data = await authService.newRecoveryCode(req.user!.userId, body.currentPassword);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const recoverSchema = z.object({ email: z.string().email(), recoveryCode: z.string().min(1).max(60), newPassword: passwordSchema });
+
+router.post('/recover', async (req, res, next) => {
+  try {
+    const body = recoverSchema.parse(req.body);
+    const login = `${req.ip}|${body.email.toLowerCase()}`;
+    const key = `recover|${login}`;
+    checkLoginAllowed(key);
+    let data;
+    try {
+      data = await authService.recover(body.email, body.recoveryCode, body.newPassword);
+    } catch (err) {
+      failedLogins.set(key, [...recentFailures(key), Date.now()]);
+      throw err;
+    }
+    failedLogins.delete(key);
+    failedLogins.delete(login);
     res.json({ success: true, data });
   } catch (err) {
     next(err);
