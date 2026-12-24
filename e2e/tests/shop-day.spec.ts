@@ -11,7 +11,7 @@ const nav = (name: string) => page.getByRole('navigation').getByRole('button', {
 const dialog = () => page.getByRole('dialog')
 const signIn = async (who: typeof OWNER) => {
   await page.getByLabel('Email').fill(who.email)
-  await page.getByLabel('Password').fill(who.password)
+  await page.getByLabel('Password', { exact: true }).fill(who.password)
   await page.getByRole('button', { name: 'Sign In' }).click()
 }
 
@@ -30,7 +30,12 @@ test('sets up the shop on first start', async () => {
   await page.getByLabel('Shop name').fill('Bismillah Store')
   await page.getByLabel('Your name').fill('Owner')
   await page.getByLabel('Email').fill(OWNER.email)
-  await page.getByLabel('Password').fill(OWNER.password)
+  const password = page.getByLabel('Password', { exact: true })
+  await password.fill(OWNER.password)
+  await page.getByRole('button', { name: 'Show password' }).click()
+  await expect(password).toHaveAttribute('type', 'text')
+  await page.getByRole('button', { name: 'Hide password' }).click()
+  await expect(password).toHaveAttribute('type', 'password')
   await page.getByRole('button', { name: 'Create my shop' }).click()
   await expect(page.getByRole('button', { name: 'Terminal' })).toBeVisible()
 })
@@ -77,7 +82,7 @@ test("adds a cashier, who sees only a cashier's pages", async () => {
   await page.getByRole('button', { name: 'Add staff' }).click()
   await dialog().getByLabel('First name').fill('Ali')
   await dialog().getByLabel('Email').fill(CASHIER.email)
-  await dialog().getByLabel('Password').fill(CASHIER.password)
+  await dialog().getByLabel('Password', { exact: true }).fill(CASHIER.password)
   await dialog().getByRole('button', { name: 'Save' }).click()
   await expect(page.getByRole('row', { name: /Ali/ })).toBeVisible()
   await page.getByRole('button', { name: 'Logout' }).click()

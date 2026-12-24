@@ -25,12 +25,27 @@ export function Button({ variant = 'plain', className = '', ...props }: React.Bu
   return <button type="button" {...props} className={`px-3 py-2 rounded-lg text-sm font-medium disabled:opacity-40 ${variants[variant]} ${className}`} />
 }
 
-export function Field({ label, hint, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
+export function Field({ label, hint, type, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
   const id = useId()
+  const [shown, setShown] = useState(false)
+  const secret = type === 'password'
   return (
     <div>
       <label htmlFor={id} className="block text-sm text-slate-600 mb-1">{label}</label>
-      <input id={id} {...props} className={inputCls} />
+      <div className="relative">
+        <input id={id} {...props} type={secret && shown ? 'text' : type} className={`${inputCls} ${secret ? 'pr-11' : ''}`}
+          {...(secret && { autoCapitalize: 'off', spellCheck: false })} />
+        {secret && (
+          <button type="button" onClick={() => setShown(!shown)} aria-label={shown ? 'Hide password' : 'Show password'} title={shown ? 'Hide password' : 'Show password'}
+            className="absolute inset-y-0 right-0 px-3 text-slate-400 hover:text-slate-700">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+              <circle cx="12" cy="12" r="3" />
+              {shown && <path d="M4 20 20 4" />}
+            </svg>
+          </button>
+        )}
+      </div>
       {hint && <p className="text-xs text-slate-400 mt-1">{hint}</p>}
     </div>
   )

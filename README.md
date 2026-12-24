@@ -16,6 +16,14 @@ Double-click **Start POS.bat**. The first start takes a few minutes: it makes it
 
 Keep the window open while selling; Ctrl+C stops the POS. After an update of the code, just start it again.
 
+### Forgotten password
+
+An admin can set a new password for any staff member under **Settings**. When no admin can sign in, run this on the computer that has the POS, and type the new password when asked:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\reset-password.ps1
+```
+
 ### Other tills on the same network
 
 In `backend/.env` set `HOST=0.0.0.0`, start again, allow Node.js in the Windows firewall for private networks, and open `http://<this computer's address>:4000` on the other tills. Traffic is plain http: use it only inside your own network. USB receipt printers work only on the computer that runs the server, because browsers allow USB on `localhost` or https only.
