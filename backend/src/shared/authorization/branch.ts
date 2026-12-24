@@ -1,4 +1,4 @@
-﻿import { AppError } from '../errors/AppError.js';
+import { AppError } from '../errors/AppError.js';
 
 /**
  * Minimal authenticated-user shape required for branch authorization.
@@ -179,4 +179,16 @@ export function assertProductWritable(
     'Product is not writable for this user/branch',
     403,
   );
+}
+
+/**
+ * Branch filter for lists and reports. Non-admins always get their own branch.
+ * An ADMIN gets the requested branch, their own by default, or every branch
+ * (undefined) with "all" or when they have none.
+ */
+export function readableBranch(user: BranchScopedUser, requested?: unknown): string | undefined {
+  const id = typeof requested === 'string' && requested !== '' ? requested : null;
+  if (user.role === 'ADMIN' && id === 'all') return undefined;
+  if (user.role === 'ADMIN' && !id) return user.branchId ?? undefined;
+  return resolveAuthorizedBranch(user, id) ?? undefined;
 }

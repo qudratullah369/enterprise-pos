@@ -3,12 +3,14 @@
  * Purchase Orders → Receive stock → create FIFO lots
  */
 
-import { PrismaClient, Prisma, PurchaseStatus } from '@prisma/client';
+import { Prisma, PurchaseStatus } from '@prisma/client';
+import { prisma, lockLedger } from '../../shared/db.js';
+import { localDate } from '../../shared/dates.js';
+import { round2 } from '../../shared/pricing.js';
 import { AppError } from '../../shared/errors/AppError.js';
 import { fifoService } from '../inventory/fifo.service.js';
 import { assertBranchAccess } from '../../shared/authorization/branch.js';
 
-const prisma = new PrismaClient();
 
 export interface PurchaseItemInput {
   productId: string;
@@ -30,13 +32,19 @@ export class PurchasesService {
     if (!input.items.length) throw new AppError('Purchase must have at least one item', 400);
 
     return prisma.$transaction(async (tx) => {
-      const productIds = input.items.map((i) => i.productId);
+      await lockLedger(tx);
+      const productIds = [...new Set(input.items.map((i) => i.productId))];
       const products = await tx.product.findMany({
-        where: { id: { in: productIds }, isActive: true },
+        where: { id: { in: productIds }, isActive: true, OR: [{ branchId: input.branchId }, { branchId: null }] },
       });
       if (products.length !== productIds.length) {
         throw new AppError('One or more products not found', 404);
       }
+
+      const supplier = await tx.supplier.findUnique({ where: { id: input.supplierId } });
+      if (!supplier?.isActive) throw new AppError('Supplier not found', 404);
+      const branch = await tx.branch.findUnique({ where: { id: input.branchId } });
+      if (!branch?.isActive) throw new AppError('Branch not found or inactive', 404);
 
       let subtotal = new Prisma.Decimal(0);
       let taxAmount = new Prisma.Decimal(0);
@@ -45,8 +53,8 @@ export class PurchasesService {
         const qty = new Prisma.Decimal(item.quantity);
         const cost = new Prisma.Decimal(item.unitCost);
         const taxRate = new Prisma.Decimal(item.taxRate ?? 0);
-        const lineNet = qty.mul(cost);
-        const lineTax = lineNet.mul(taxRate).div(100);
+        const lineNet = round2(qty.mul(cost));
+        const lineTax = round2(lineNet.mul(taxRate).div(100));
         subtotal = subtotal.add(lineNet);
         taxAmount = taxAmount.add(lineTax);
         return {
@@ -102,6 +110,7 @@ export class PurchasesService {
       items: Array<{ purchaseItemId: string; quantity: number; lotNumber?: string; expiryDate?: Date }>;
   }) {
     return prisma.$transaction(async (tx) => {
+      await lockLedger(tx);
       const po = await tx.purchaseOrder.findUnique({
         where: { id: params.poId },
         include: { items: true },
@@ -119,6 +128,7 @@ export class PurchasesService {
         throw new AppError(`Cannot receive on PO with status ${po.status}`, 400);
       }
 
+      const received = new Map(po.items.map((i) => [i.id, i.receivedQty]));
       for (const recv of params.items) {
         const line = po.items.find((i) => i.id === recv.purchaseItemId);
         if (!line) throw new AppError(`Purchase item ${recv.purchaseItemId} not found`, 404);
@@ -126,13 +136,15 @@ export class PurchasesService {
         const qty = new Prisma.Decimal(recv.quantity);
         if (qty.lte(0)) throw new AppError('Receive quantity must be positive', 400);
 
-        const remaining = new Prisma.Decimal(line.quantity).sub(line.receivedQty);
+        const remaining = line.quantity.sub(received.get(line.id)!);
         if (qty.gt(remaining)) {
           throw new AppError(
             `Cannot receive more than remaining (${remaining}) for item ${line.id}`,
             400
           );
         }
+
+        received.set(line.id, received.get(line.id)!.add(qty));
 
         // Create FIFO lot
         await fifoService.createLot({
@@ -202,6 +214,20 @@ export class PurchasesService {
     });
   }
 
+  /** Cancel an order. Stock that already arrived stays; only the rest is dropped. */
+  async cancel(params: { id: string; user: { userId: string; role: string; branchId?: string | null } }) {
+    return prisma.$transaction(async (tx) => {
+      await lockLedger(tx);
+      const po = await tx.purchaseOrder.findUnique({ where: { id: params.id } });
+      if (!po) throw new AppError('Purchase order not found', 404);
+      assertBranchAccess(params.user, po.branchId);
+      if (po.status === PurchaseStatus.RECEIVED || po.status === PurchaseStatus.CANCELLED) {
+        throw new AppError(`Cannot cancel a PO with status ${po.status}`, 400);
+      }
+      return tx.purchaseOrder.update({ where: { id: po.id }, data: { status: PurchaseStatus.CANCELLED } });
+    });
+  }
+
   async findById(params: {
   id: string;
   user: { userId: string; role: string; branchId?: string | null };
@@ -249,7 +275,7 @@ export class PurchasesService {
   }
 
   private async generatePoNumber(tx: Prisma.TransactionClient): Promise<string> {
-    const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const today = localDate().replace(/-/g, '');
     const prefix = `PO-${today}-`;
     const last = await tx.purchaseOrder.findFirst({
       where: { poNumber: { startsWith: prefix } },

@@ -1,9 +1,13 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import jwt from 'jsonwebtoken';
 
 import app from '../../../app.js';
+import { authService } from '../../auth/auth.service.js';
 import { env } from '../../../config/env.js';
+
+// These tests need no database: trust the claims instead of loading the user
+vi.spyOn(authService, 'loadSession').mockImplementation(async (claims) => claims);
 
 let server: Server;
 let baseUrl: string;

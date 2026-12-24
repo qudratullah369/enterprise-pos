@@ -9,8 +9,6 @@ router.use(authenticate);
 
 const printSchema = z.object({
   driver: z.enum(['log', 'network', 'file']).optional(),
-  host: z.string().optional(),
-  port: z.number().int().positive().optional(),
 });
 
 /**
@@ -24,7 +22,7 @@ router.post(
     try {
       const body = printSchema.parse(req.body ?? {});
       const saleId = req.params.saleId as string;
-      const data = await printersService.printSaleReceipt(saleId, body);
+      const data = await printersService.printSaleReceipt(saleId, req.user!, body);
       res.json({ success: true, data });
     } catch (err) {
       next(err);

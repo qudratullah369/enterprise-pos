@@ -1,7 +1,8 @@
-import { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../../shared/db.js';
+import { assertBranchAccess, BranchScopedUser } from '../../shared/authorization/branch.js';
 import { AppError } from '../../shared/errors/AppError.js';
 
-const prisma = new PrismaClient();
 
 export class CustomersService {
   async create(data: {
@@ -19,15 +20,17 @@ export class CustomersService {
     return prisma.customer.create({ data });
   }
 
-  async update(id: string, data: Partial<{ name: string; email: string; phone: string; address: string; isActive: boolean }>) {
+  async update(id: string, data: Partial<{ name: string; email: string; phone: string; address: string; isActive: boolean }>, user: BranchScopedUser) {
     const customer = await prisma.customer.findUnique({ where: { id } });
     if (!customer) throw new AppError('Customer not found', 404);
+    assertBranchAccess(user, customer.branchId);
     return prisma.customer.update({ where: { id }, data });
   }
 
-  async findById(id: string) {
+  async findById(id: string, user: BranchScopedUser) {
     const c = await prisma.customer.findUnique({ where: { id } });
     if (!c) throw new AppError('Customer not found', 404);
+    assertBranchAccess(user, c.branchId);
     return c;
   }
 
@@ -36,7 +39,7 @@ export class CustomersService {
     const limit = Math.min(params.limit ?? 50, 100);
     const skip = (page - 1) * limit;
     const where: Prisma.CustomerWhereInput = { isActive: true };
-    if (params.branchId) where.branchId = params.branchId;
+    if (params.branchId) where.AND = [{ OR: [{ branchId: params.branchId }, { branchId: null }] }];
     if (params.search) {
       where.OR = [
         { name: { contains: params.search, mode: 'insensitive' } },

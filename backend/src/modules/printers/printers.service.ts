@@ -11,6 +11,9 @@
  * This module ships with a "log" driver (dev) and a "network" driver stub.
  */
 
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BranchScopedUser } from '../../shared/authorization/branch.js';
 import { receiptsService } from '../receipts/receipts.service.js';
 import { AppError } from '../../shared/errors/AppError.js';
 import { env } from '../../config/env.js';
@@ -32,11 +35,12 @@ export class PrintersService {
    */
   async printSaleReceipt(
     saleId: string,
-    options?: { driver?: PrinterDriver; host?: string; port?: number }
+    user: BranchScopedUser,
+    options?: { driver?: PrinterDriver }
   ): Promise<PrintJobResult> {
-    const receipt = await receiptsService.getSaleReceipt(saleId);
+    const receipt = await receiptsService.getSaleReceipt(saleId, user);
     const buffer = Buffer.from(receipt.escposBase64, 'base64');
-    const driver = options?.driver ?? (env.NODE_ENV === 'production' ? 'network' : 'log');
+    const driver = options?.driver ?? (env.PRINTER_HOST ? 'network' : 'log');
 
     switch (driver) {
       case 'log':
@@ -49,13 +53,13 @@ export class PrintersService {
           driver: 'log',
           saleId,
           invoiceNumber: receipt.invoiceNumber,
-          message: 'Receipt logged (dev driver). Connect a real printer for production.',
+          message: 'No thermal printer is set up. Set PRINTER_HOST in backend/.env, or use Print.',
           bytesSent: buffer.length,
         };
 
       case 'network': {
-        const host = options?.host || process.env.PRINTER_HOST || '127.0.0.1';
-        const port = options?.port || Number(process.env.PRINTER_PORT || 9100);
+        const host = env.PRINTER_HOST || '127.0.0.1';
+        const port = env.PRINTER_PORT;
         // Network printing requires `net` socket — best-effort attempt
         try {
           await this.sendTcp(host, port, buffer);
@@ -79,7 +83,7 @@ export class PrintersService {
       case 'file': {
         // Write to /tmp for debugging / CI
         const fs = await import('fs/promises');
-        const path = `/tmp/pos-receipt-${receipt.invoiceNumber}.bin`;
+        const path = join(tmpdir(), `pos-receipt-${receipt.invoiceNumber}.bin`);
         await fs.writeFile(path, buffer);
         return {
           success: true,

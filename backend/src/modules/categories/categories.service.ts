@@ -3,10 +3,10 @@
  * Supports hierarchical categories (parent / children).
  */
 
-import { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../../shared/db.js';
 import { AppError } from '../../shared/errors/AppError.js';
 
-const prisma = new PrismaClient();
 
 export class CategoriesService {
   async create(data: { name: string; description?: string; parentId?: string }) {

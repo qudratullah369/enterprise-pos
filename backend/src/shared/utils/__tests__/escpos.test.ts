@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { EscPosBuilder } from '../shared/utils/escpos.js';
+import { EscPosBuilder } from '../escpos.js';
 
 describe('EscPosBuilder', () => {
   it('produces a non-empty buffer with init + text + cut', () => {

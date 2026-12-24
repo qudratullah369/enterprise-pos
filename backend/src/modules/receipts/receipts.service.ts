@@ -3,14 +3,17 @@
  * Generates ESC/POS binary + printable HTML for a completed sale.
  */
 
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../../shared/db.js';
 import { AppError } from '../../shared/errors/AppError.js';
+import { assertBranchAccess, BranchScopedUser } from '../../shared/authorization/branch.js';
 import { EscPosBuilder } from '../../shared/utils/escpos.js';
 
-const prisma = new PrismaClient();
+
+const esc = (v: unknown) =>
+  String(v ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 export class ReceiptsService {
-  async getSaleReceipt(saleId: string) {
+  async getSaleReceipt(saleId: string, user: BranchScopedUser) {
     const sale = await prisma.sale.findUnique({
       where: { id: saleId },
       include: {
@@ -22,11 +25,12 @@ export class ReceiptsService {
         payments: true,
         cashier: { select: { firstName: true, lastName: true } },
         customer: { select: { name: true, phone: true } },
-        branch: { select: { name: true, address: true, phone: true, code: true } },
+        branch: { select: { name: true, address: true, phone: true, code: true, currencySymbol: true } },
       },
     });
 
     if (!sale) throw new AppError('Sale not found', 404);
+    assertBranchAccess(user, sale.branchId);
 
     const escpos = this.buildEscPos(sale);
     const html = this.buildHtml(sale);
@@ -51,13 +55,14 @@ export class ReceiptsService {
   private buildEscPos(sale: any): EscPosBuilder {
     const b = new EscPosBuilder();
     b.init();
-    b.align(1).bold(true).size(true, true);
+    b.align(1).bold(true).size(true, (sale.branch.name || '').length <= 20);
     b.text(sale.branch.name || 'STORE');
     b.normalSize().bold(false);
     if (sale.branch.address) b.text(sale.branch.address);
     if (sale.branch.phone) b.text(`Tel: ${sale.branch.phone}`);
     b.line();
     b.align(0);
+    if (sale.status !== 'COMPLETED') b.text(`*** ${sale.status.replace('_', ' ')} ***`);
     b.text(`Invoice: ${sale.invoiceNumber}`);
     b.text(`Date: ${new Date(sale.createdAt).toLocaleString()}`);
     b.text(`Cashier: ${sale.cashier.firstName} ${sale.cashier.lastName}`);
@@ -82,7 +87,7 @@ export class ReceiptsService {
     }
     b.row('Tax', Number(sale.taxAmount).toFixed(2));
     b.bold(true);
-    b.row('TOTAL', Number(sale.totalAmount).toFixed(2));
+    b.row(`TOTAL (${sale.branch.currencySymbol})`, Number(sale.totalAmount).toFixed(2));
     b.bold(false);
     b.row('Paid', Number(sale.paidAmount).toFixed(2));
     if (Number(sale.changeAmount) > 0) {
@@ -147,7 +152,7 @@ export class ReceiptsService {
       .map(
         (i: any) => `
       <tr>
-        <td style="padding:4px 0">${i.product.name}</td>
+        <td style="padding:4px 0">${esc(i.product.name)}</td>
         <td style="text-align:center">${Number(i.quantity)}</td>
         <td style="text-align:right">${Number(i.unitPrice).toFixed(2)}</td>
         <td style="text-align:right">${Number(i.lineTotal).toFixed(2)}</td>
@@ -156,7 +161,7 @@ export class ReceiptsService {
       .join('');
 
     return `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Receipt ${sale.invoiceNumber}</title>
+<html><head><meta charset="utf-8"><title>Receipt ${esc(sale.invoiceNumber)}</title>
 <style>
   body { font-family: 'Courier New', monospace; max-width: 320px; margin: 0 auto; padding: 16px; font-size: 13px; }
   h1 { font-size: 18px; text-align: center; margin: 0 0 4px; }
@@ -169,14 +174,15 @@ export class ReceiptsService {
   hr { border: none; border-top: 1px dashed #999; margin: 10px 0; }
   @media print { body { margin: 0; } }
 </style></head><body>
-  <h1>${sale.branch.name || 'STORE'}</h1>
-  ${sale.branch.address ? `<div class="center muted">${sale.branch.address}</div>` : ''}
-  ${sale.branch.phone ? `<div class="center muted">Tel: ${sale.branch.phone}</div>` : ''}
+  <h1>${esc(sale.branch.name || 'STORE')}</h1>
+  ${sale.branch.address ? `<div class="center muted">${esc(sale.branch.address)}</div>` : ''}
+  ${sale.branch.phone ? `<div class="center muted">Tel: ${esc(sale.branch.phone)}</div>` : ''}
   <hr>
-  <div>Invoice: <strong>${sale.invoiceNumber}</strong></div>
-  <div>Date: ${new Date(sale.createdAt).toLocaleString()}</div>
-  <div>Cashier: ${sale.cashier.firstName} ${sale.cashier.lastName}</div>
-  ${sale.customer ? `<div>Customer: ${sale.customer.name}</div>` : ''}
+  ${sale.status === 'COMPLETED' ? '' : `<div class="center"><strong>*** ${esc(sale.status.replace('_', ' '))} ***</strong></div>`}
+  <div>Invoice: <strong>${esc(sale.invoiceNumber)}</strong></div>
+  <div>Date: ${esc(new Date(sale.createdAt).toLocaleString())}</div>
+  <div>Cashier: ${esc(sale.cashier.firstName)} ${esc(sale.cashier.lastName)}</div>
+  ${sale.customer ? `<div>Customer: ${esc(sale.customer.name)}</div>` : ''}
   <hr>
   <table>
     <thead><tr><th>Item</th><th style="text-align:center">Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Total</th></tr></thead>
@@ -187,13 +193,13 @@ export class ReceiptsService {
     <tr><td>Subtotal</td><td style="text-align:right">${Number(sale.subtotal).toFixed(2)}</td></tr>
     ${Number(sale.discountAmount) > 0 ? `<tr><td>Discount</td><td style="text-align:right">-${Number(sale.discountAmount).toFixed(2)}</td></tr>` : ''}
     <tr><td>Tax</td><td style="text-align:right">${Number(sale.taxAmount).toFixed(2)}</td></tr>
-    <tr class="total-row"><td>TOTAL</td><td style="text-align:right">${Number(sale.totalAmount).toFixed(2)}</td></tr>
+    <tr class="total-row"><td>TOTAL (${esc(sale.branch.currencySymbol)})</td><td style="text-align:right">${Number(sale.totalAmount).toFixed(2)}</td></tr>
     <tr><td>Paid (${sale.paymentMethod})</td><td style="text-align:right">${Number(sale.paidAmount).toFixed(2)}</td></tr>
     ${Number(sale.changeAmount) > 0 ? `<tr><td>Change</td><td style="text-align:right">${Number(sale.changeAmount).toFixed(2)}</td></tr>` : ''}
   </table>
   <hr>
   <div class="center">Thank you for your purchase!</div>
-  <div class="center muted">${sale.branch.code || ''}</div>
+  <div class="center muted">${esc(sale.branch.code || '')}</div>
 </body></html>`;
   }
 }

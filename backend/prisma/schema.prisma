@@ -111,6 +111,10 @@ model User {
   lastName     String
   role         Role     @default(CASHIER)
   isActive     Boolean  @default(true)
+  /// Tokens issued before this moment are rejected
+  passwordChangedAt DateTime?
+  /// Admins only: lets them set a new password when the old one is forgotten
+  recoveryCodeHash String?
   branchId     String?
   branch       Branch?  @relation(fields: [branchId], references: [id])
   createdAt    DateTime @default(now())
@@ -237,6 +241,8 @@ model StockMovement {
 model Sale {
   id              String        @id @default(cuid())
   invoiceNumber   String        @unique
+  /// Id made by the till; a retried or offline sale is stored only once
+  clientRef       String?       @unique
   branchId        String
   branch          Branch        @relation(fields: [branchId], references: [id])
   cashierId       String
@@ -294,8 +300,12 @@ model SalePayment {
   method        PaymentMethod
   amount        Decimal       @db.Decimal(14, 2)
   reference     String?       // card last4, transaction id, etc.
+  /// Drawer session the money went into (or came out of)
+  cashRegisterId String?
+  cashRegister  CashRegister? @relation(fields: [cashRegisterId], references: [id])
   createdAt     DateTime      @default(now())
 
+  @@index([cashRegisterId])
   @@map("sale_payments")
 }
 
@@ -393,6 +403,8 @@ model CashRegister {
   openedAt      DateTime @default(now())
   closedAt      DateTime?
   notes         String?
+
+  payments      SalePayment[]
 
   @@map("cash_registers")
 }

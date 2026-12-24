@@ -11,7 +11,7 @@ declare global {
   }
 }
 
-export function authenticate(req: Request, _res: Response, next: NextFunction) {
+export async function authenticate(req: Request, _res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   if (!header?.startsWith('Bearer ')) {
     return next(new AppError('Authentication required', 401));
@@ -19,7 +19,7 @@ export function authenticate(req: Request, _res: Response, next: NextFunction) {
 
   const token = header.slice(7);
   try {
-    req.user = authService.verifyToken(token);
+    req.user = await authService.loadSession(authService.verifyToken(token));
     next();
   } catch (err) {
     next(err);

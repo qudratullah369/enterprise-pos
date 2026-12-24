@@ -16,7 +16,7 @@ router.get(
   async (req, res, next) => {
     try {
       const saleId = req.params.saleId as string;
-      const data = await receiptsService.getSaleReceipt(saleId);
+      const data = await receiptsService.getSaleReceipt(saleId, req.user!);
       res.json({ success: true, data });
     } catch (err) {
       next(err);
@@ -34,7 +34,7 @@ router.get(
   async (req, res, next) => {
     try {
       const saleId = req.params.saleId as string;
-      const data = await receiptsService.getSaleReceipt(saleId);
+      const data = await receiptsService.getSaleReceipt(saleId, req.user!);
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.send(data.html);
     } catch (err) {
@@ -53,7 +53,7 @@ router.get(
   async (req, res, next) => {
     try {
       const saleId = req.params.saleId as string;
-      const data = await receiptsService.getSaleReceipt(saleId);
+      const data = await receiptsService.getSaleReceipt(saleId, req.user!);
       const buf = Buffer.from(data.escposBase64, 'base64');
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader(

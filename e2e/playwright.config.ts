@@ -1,26 +1,22 @@
-import { defineConfig, devices } from '@playwright/test';
+import { defineConfig, devices } from '@playwright/test'
 
 /**
- * E2E tests for Enterprise POS.
- * Prerequisites: backend on :4000, frontend on :5173 (or set BASE_URL).
+ * Runs the built app (npm run build in backend and frontend first) on port 4100.
+ * PW_CHANNEL=msedge or chrome uses the installed browser instead of Playwright's own.
  */
 export default defineConfig({
   testDir: './tests',
-  fullyParallel: false,
-  forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 1 : 0,
   workers: 1,
+  forbidOnly: !!process.env.CI,
   reporter: 'list',
-  timeout: 30_000,
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
   use: {
-    baseURL: process.env.BASE_URL || 'http://localhost:5173',
-    trace: 'on-first-retry',
+    ...devices['Desktop Chrome'],
+    channel: process.env.PW_CHANNEL,
+    baseURL: 'http://localhost:4100',
     screenshot: 'only-on-failure',
+    trace: 'retain-on-failure',
   },
-  projects: [
-    {
-      name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
-    },
-  ],
-});
+  webServer: { command: 'node server.mjs', url: 'http://localhost:4100/health', timeout: 90_000, reuseExistingServer: false },
+})
