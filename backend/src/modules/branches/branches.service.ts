@@ -3,10 +3,10 @@
  * Multi-branch support for enterprise POS.
  */
 
-import { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../../shared/db.js';
 import { AppError } from '../../shared/errors/AppError.js';
 
-const prisma = new PrismaClient();
 
 export class BranchesService {
   async list(params: { search?: string; activeOnly?: boolean; page?: number; limit?: number }) {
@@ -30,6 +30,7 @@ export class BranchesService {
         skip,
         take: limit,
         include: {
+          taxProfile: true,
           _count: {
             select: {
               users: true,
@@ -70,7 +71,7 @@ export class BranchesService {
     currencySymbol?: string;
     taxProfileId?: string;
   }) {
-    const exists = await prisma.branch.findUnique({ where: { code: data.code } });
+    const exists = await prisma.branch.findUnique({ where: { code: data.code.toUpperCase() } });
     if (exists) throw new AppError('Branch code already exists', 409);
 
     return prisma.branch.create({
@@ -122,7 +123,7 @@ export class BranchesService {
       prisma.sale.aggregate({
         where: {
           branchId: id,
-          status: 'COMPLETED',
+          status: { in: ['COMPLETED', 'PARTIAL_REFUND'] },
           createdAt: { gte: today, lt: tomorrow },
         },
         _sum: { totalAmount: true },

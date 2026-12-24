@@ -36,7 +36,7 @@ export class EscPosBuilder {
 
   /** Double height/width */
   size(doubleHeight = false, doubleWidth = false) {
-    const n = (doubleHeight ? 0x10 : 0) | (doubleWidth ? 0x20 : 0);
+    const n = (doubleHeight ? 0x01 : 0) | (doubleWidth ? 0x10 : 0);
     return this.push(0x1d, 0x21, n);
   }
 

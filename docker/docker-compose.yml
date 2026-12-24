@@ -1,15 +1,14 @@
-﻿version: '3.9'
+name: enterprise-pos
+
+x-database-url: &database-url postgresql://pos:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in docker/.env}@db:5432/pos_enterprise?schema=public
 
 services:
   db:
     image: postgres:16-alpine
-    container_name: pos-db
     environment:
       POSTGRES_USER: pos
-      POSTGRES_PASSWORD: possecret
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: pos_enterprise
-    ports:
-      - '5432:5432'
     volumes:
       - pos_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -17,69 +16,65 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-    networks:
-      - pos-net
+    restart: unless-stopped
+
+  # Updates the database, then ends. Runs before every start of the backend.
+  migrate:
+    build:
+      context: ../backend
+      target: builder
+    environment:
+      DATABASE_URL: *database-url
+    command: npx prisma migrate deploy
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Demo data with public passwords, never for a real shop:
+  # docker compose --profile demo run --rm demo-data
+  demo-data:
+    build:
+      context: ../backend
+      target: builder
+    environment:
+      DATABASE_URL: *database-url
+    command: npx tsx prisma/seed.ts
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    profiles:
+      - demo
 
   backend:
     build:
       context: ../backend
-      dockerfile: Dockerfile
-    container_name: pos-backend
     environment:
-      NODE_ENV: production
       PORT: 4000
-      DATABASE_URL: postgresql://pos:possecret@db:5432/pos_enterprise?schema=public
-      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-to-a-long-random-string-at-least-32-chars}
-      JWT_EXPIRES_IN: 8h
-      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
-    ports:
-      - '4000:4000'
+      HOST: 0.0.0.0
+      DATABASE_URL: *database-url
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in docker/.env}
+      JWT_EXPIRES_IN: 12h
+      TZ: ${TZ:-Asia/Karachi}
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
-      test: ['CMD', 'wget', '-qO-', 'http://localhost:4000/health']
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:4000/health']
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 30s
-    networks:
-      - pos-net
     restart: unless-stopped
 
   frontend:
     build:
       context: ../frontend
-      dockerfile: Dockerfile
-    container_name: pos-frontend
     ports:
-      - '8080:80'
+      - '${WEB_PORT:-8080}:80'
     depends_on:
       backend:
         condition: service_healthy
-    networks:
-      - pos-net
     restart: unless-stopped
-
-  migrate:
-    build:
-      context: ../backend
-      dockerfile: Dockerfile
-      target: builder
-    environment:
-      DATABASE_URL: postgresql://pos:possecret@db:5432/pos_enterprise?schema=public
-    command: sh -c "npx prisma migrate deploy && npx tsx prisma/seed.ts"
-    depends_on:
-      db:
-        condition: service_healthy
-    networks:
-      - pos-net
-    profiles:
-      - tools
 
 volumes:
   pos_pgdata:
-
-networks:
-  pos-net:
-    driver: bridge

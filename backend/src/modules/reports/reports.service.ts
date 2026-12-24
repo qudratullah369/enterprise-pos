@@ -3,23 +3,28 @@
  * Daily sales, profit & loss (using FIFO COGS), inventory valuation, etc.
  */
 
-import { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../../shared/db.js';
+import { dayRange, localDate } from '../../shared/dates.js';
+import { productsService } from '../products/products.service.js';
 
-const prisma = new PrismaClient();
+
+/** Refunded money is already taken off these, so partly refunded sales still count. */
+const COUNTED: Prisma.SaleWhereInput = { status: { in: ['COMPLETED', 'PARTIAL_REFUND'] } };
+
+/** Quotes a CSV cell and stops Excel from running text as a formula. */
+const csvText = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? `'${v}` : v).replace(/"/g, '""')}"`;
 
 export class ReportsService {
   /**
    * Daily sales summary for a branch (or all branches if branchId omitted)
    */
-  async dailySalesReport(date: Date, branchId?: string) {
-    const start = new Date(date);
-    start.setHours(0, 0, 0, 0);
-    const end = new Date(date);
-    end.setHours(23, 59, 59, 999);
+  async dailySalesReport(date: string, branchId?: string) {
+    const { start, end } = dayRange(date);
 
     const where: Prisma.SaleWhereInput = {
-      createdAt: { gte: start, lte: end },
-      status: 'COMPLETED',
+      createdAt: { gte: start, lt: end },
+      ...COUNTED,
     };
     if (branchId) where.branchId = branchId;
 
@@ -49,10 +54,10 @@ export class ReportsService {
       }
     }
 
-    const grossProfit = netSales.sub(totalTax).sub(totalCogs); // simplified
+    const grossProfit = netSales.sub(totalTax).sub(totalCogs);
 
     return {
-      date: start.toISOString().slice(0, 10),
+      date,
       branchId: branchId ?? 'ALL',
       transactionCount: sales.length,
       grossSales,
@@ -138,11 +143,11 @@ export class ReportsService {
 
     const saleWhere: Prisma.SaleWhereInput = {
       createdAt: { gte: today, lt: tomorrow },
-      status: 'COMPLETED',
+      ...COUNTED,
     };
     if (branchId) saleWhere.branchId = branchId;
 
-    const [salesAgg, itemsAgg, lowStockCount, openRegisters, topProducts, recentSales] =
+    const [salesAgg, itemsAgg, lowStock, openRegisters, topProducts, recentSales] =
       await Promise.all([
         prisma.sale.aggregate({
           where: saleWhere,
@@ -155,25 +160,7 @@ export class ReportsService {
           },
           _sum: { costOfGoods: true },
         }),
-        // Approximate low-stock: products with reorderLevel and sum of lots
-        prisma.$queryRawUnsafe<Array<{ count: bigint }>>(
-          branchId
-            ? `SELECT COUNT(*)::bigint AS count FROM (
-                 SELECT p.id FROM products p
-                 LEFT JOIN inventory_lots l ON l."productId" = p.id AND l."branchId" = $1 AND l.quantity > 0
-                 WHERE p."isActive" = true AND p."trackInventory" = true
-                 GROUP BY p.id, p."reorderLevel"
-                 HAVING COALESCE(SUM(l.quantity), 0) <= p."reorderLevel"
-               ) sub`
-            : `SELECT COUNT(*)::bigint AS count FROM (
-                 SELECT p.id FROM products p
-                 LEFT JOIN inventory_lots l ON l."productId" = p.id AND l.quantity > 0
-                 WHERE p."isActive" = true AND p."trackInventory" = true
-                 GROUP BY p.id, p."reorderLevel"
-                 HAVING COALESCE(SUM(l.quantity), 0) <= p."reorderLevel"
-               ) sub`,
-          ...(branchId ? [branchId] : [])
-        ).catch(() => [{ count: 0n }]),
+        productsService.lowStock(branchId),
         prisma.cashRegister.count({
           where: {
             closedAt: null,
@@ -204,7 +191,7 @@ export class ReportsService {
 
     const netSales = salesAgg._sum.totalAmount ?? new Prisma.Decimal(0);
     const totalCogs = itemsAgg._sum.costOfGoods ?? new Prisma.Decimal(0);
-    const grossProfit = new Prisma.Decimal(netSales).sub(totalCogs);
+    const grossProfit = netSales.sub(salesAgg._sum.taxAmount ?? 0).sub(totalCogs);
 
     // Resolve top product names
     const productIds = topProducts.map((t) => t.productId);
@@ -217,7 +204,7 @@ export class ReportsService {
     const trend = await this.salesTrend(7, branchId);
 
     return {
-      date: today.toISOString().slice(0, 10),
+      date: localDate(today),
       branchId: branchId ?? 'ALL',
       kpis: {
         netSales,
@@ -226,7 +213,7 @@ export class ReportsService {
         transactionCount: salesAgg._count,
         totalTax: salesAgg._sum.taxAmount ?? 0,
         totalDiscount: salesAgg._sum.discountAmount ?? 0,
-        lowStockCount: Number(lowStockCount[0]?.count ?? 0),
+        lowStockCount: lowStock.length,
         openRegisters,
       },
       topProducts: topProducts.map((t) => ({
@@ -257,7 +244,7 @@ export class ReportsService {
 
       const where: Prisma.SaleWhereInput = {
         createdAt: { gte: start, lt: end },
-        status: 'COMPLETED',
+        ...COUNTED,
       };
       if (branchId) where.branchId = branchId;
 
@@ -268,7 +255,7 @@ export class ReportsService {
       });
 
       result.push({
-        date: start.toISOString().slice(0, 10),
+        date: localDate(start),
         total: Number(agg._sum.totalAmount ?? 0),
         count: agg._count,
       });
@@ -280,7 +267,7 @@ export class ReportsService {
   /**
    * CSV export for daily sales (Excel-compatible).
    */
-  async exportDailySalesCsv(date: Date, branchId?: string): Promise<string> {
+  async exportDailySalesCsv(date: string, branchId?: string): Promise<string> {
     const report = await this.dailySalesReport(date, branchId);
     const header = [
       'Invoice',
@@ -304,7 +291,7 @@ export class ReportsService {
       return [
         s.invoiceNumber,
         s.createdAt.toISOString(),
-        `"${s.cashier.firstName} ${s.cashier.lastName}"`,
+        csvText(`${s.cashier.firstName} ${s.cashier.lastName}`),
         Number(s.subtotal).toFixed(2),
         Number(s.discountAmount).toFixed(2),
         Number(s.taxAmount).toFixed(2),
@@ -325,7 +312,7 @@ export class ReportsService {
       `Gross Profit,${Number(report.grossProfit).toFixed(2)}`,
     ].join('\n');
 
-    return [header, ...rows, '', summary].join('\n');
+    return '\uFEFF' + [header, ...rows, '', summary].join('\n'); // BOM: Excel reads Urdu names
   }
 
   /**
@@ -338,8 +325,8 @@ export class ReportsService {
     const rows = report.products.map((p) => {
       const avg = p.quantity.gt(0) ? p.value.div(p.quantity) : new Prisma.Decimal(0);
       return [
-        p.product.sku,
-        `"${p.product.name.replace(/"/g, '""')}"`,
+        csvText(p.product.sku),
+        csvText(p.product.name),
         Number(p.quantity).toFixed(4),
         Number(p.value).toFixed(4),
         Number(avg).toFixed(4),
@@ -353,7 +340,7 @@ export class ReportsService {
       `Generated,${report.generatedAt}`,
     ].join('\n');
 
-    return [header, ...rows, footer].join('\n');
+    return '\uFEFF' + [header, ...rows, footer].join('\n');
   }
 }
 

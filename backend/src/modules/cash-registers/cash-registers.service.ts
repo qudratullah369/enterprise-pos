@@ -5,11 +5,11 @@
  * Provides expected cash calculation from completed sales in the session window.
  */
 
-import { PrismaClient, Prisma, PaymentMethod, SaleStatus } from '@prisma/client';
+import { Prisma, PaymentMethod } from '@prisma/client';
+import { prisma, lockLedger } from '../../shared/db.js';
 import { AppError } from '../../shared/errors/AppError.js';
 import { assertBranchAccess } from '../../shared/authorization/branch.js';
 
-const prisma = new PrismaClient();
 
 export class CashRegistersService {
   /**
@@ -22,8 +22,10 @@ export class CashRegistersService {
     openingFloat: number;
     notes?: string;
   }) {
+    return prisma.$transaction(async (tx) => {
+    await lockLedger(tx);
     // Ensure no open session already exists for this user
-    const existing = await prisma.cashRegister.findFirst({
+    const existing = await tx.cashRegister.findFirst({
       where: {
         userId: params.userId,
         closedAt: null,
@@ -38,12 +40,12 @@ export class CashRegistersService {
     }
 
     // Validate branch exists
-    const branch = await prisma.branch.findUnique({ where: { id: params.branchId } });
+    const branch = await tx.branch.findUnique({ where: { id: params.branchId } });
     if (!branch || !branch.isActive) {
       throw new AppError('Branch not found or inactive', 404);
     }
 
-    return prisma.cashRegister.create({
+    return tx.cashRegister.create({
       data: {
         branchId: params.branchId,
         userId: params.userId,
@@ -54,6 +56,7 @@ export class CashRegistersService {
         branch: { select: { id: true, code: true, name: true } },
         user: { select: { id: true, firstName: true, lastName: true, email: true } },
       },
+    });
     });
   }
 
@@ -85,7 +88,9 @@ export class CashRegistersService {
     notes?: string;
     isManagerOverride?: boolean;
   }) {
-    const register = await prisma.cashRegister.findUnique({
+    return prisma.$transaction(async (tx) => {
+    await lockLedger(tx);
+    const register = await tx.cashRegister.findUnique({
       where: { id: params.registerId },
     });
 
@@ -106,49 +111,18 @@ export class CashRegistersService {
       throw new AppError('You can only close your own cash register session', 403);
     }
 
-    // Calculate expected cash:
-    // openingFloat + sum of CASH payments from completed sales in this window
-    // (by this cashier at this branch)
-    const salesSummary = await prisma.sale.aggregate({
-      where: {
-        branchId: register.branchId,
-        cashierId: register.userId,
-        status: SaleStatus.COMPLETED,
-        paymentMethod: PaymentMethod.CASH,
-        createdAt: { gte: register.openedAt },
-      },
-      _sum: { totalAmount: true },
-    });
-
-    // Also include mixed payments that have a cash component via SalePayment
-    const cashPayments = await prisma.salePayment.aggregate({
-      where: {
-        method: PaymentMethod.CASH,
-        sale: {
-          branchId: register.branchId,
-          cashierId: register.userId,
-          status: SaleStatus.COMPLETED,
-          createdAt: { gte: register.openedAt },
-        },
-      },
+    // Opening float + every cash payment of this session. Payments hold the money
+    // kept (without change); refunds and voids are negative payments.
+    const cash = await tx.salePayment.aggregate({
+      where: { cashRegisterId: register.id, method: PaymentMethod.CASH },
       _sum: { amount: true },
     });
-
-    // Prefer detailed payment lines if they exist, otherwise fall back to totalAmount of pure CASH sales
-    const cashFromPayments = cashPayments._sum.amount ?? new Prisma.Decimal(0);
-    const cashFromPureSales =
-      cashFromPayments.gt(0)
-        ? new Prisma.Decimal(0) // already counted via payments
-        : (salesSummary._sum.totalAmount ?? new Prisma.Decimal(0));
-
-    const expectedCash = new Prisma.Decimal(register.openingFloat)
-      .add(cashFromPayments)
-      .add(cashFromPureSales);
+    const expectedCash = register.openingFloat.add(cash._sum.amount ?? 0);
 
     const closingCash = new Prisma.Decimal(params.closingCash);
     const difference = closingCash.sub(expectedCash);
 
-    return prisma.cashRegister.update({
+    return tx.cashRegister.update({
       where: { id: params.registerId },
       data: {
         closingCash,
@@ -161,6 +135,7 @@ export class CashRegistersService {
         branch: { select: { id: true, code: true, name: true } },
         user: { select: { id: true, firstName: true, lastName: true, email: true } },
       },
+    });
     });
   }
 
@@ -192,45 +167,30 @@ export class CashRegistersService {
       register.branchId,
     );
 
-    const endTime = register.closedAt ?? new Date();
-
-    const sales = await prisma.sale.findMany({
-      where: {
-        branchId: register.branchId,
-        cashierId: register.userId,
-        createdAt: { gte: register.openedAt, lte: endTime },
-        status: { in: [SaleStatus.COMPLETED, SaleStatus.VOIDED] },
-      },
-      select: {
-        id: true,
-        invoiceNumber: true,
-        status: true,
-        totalAmount: true,
-        paymentMethod: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: 'asc' },
-    });
-
-    const completed = sales.filter((s) => s.status === SaleStatus.COMPLETED);
-    const voided = sales.filter((s) => s.status === SaleStatus.VOIDED);
-
-    const byMethod: Record<string, Prisma.Decimal> = {};
-    let totalSales = new Prisma.Decimal(0);
-
-    for (const s of completed) {
-      const method = s.paymentMethod;
-      byMethod[method] = (byMethod[method] ?? new Prisma.Decimal(0)).add(s.totalAmount);
-      totalSales = totalSales.add(s.totalAmount);
-    }
+    const [byMethod, sales] = await Promise.all([
+      prisma.salePayment.groupBy({
+        by: ['method'],
+        where: { cashRegisterId: register.id },
+        _sum: { amount: true },
+      }),
+      prisma.sale.findMany({
+        where: { payments: { some: { cashRegisterId: register.id } } },
+        select: { id: true, invoiceNumber: true, status: true, totalAmount: true, paymentMethod: true, createdAt: true },
+        orderBy: { createdAt: 'asc' },
+      }),
+    ]);
+    const byPaymentMethod = Object.fromEntries(byMethod.map((m) => [m.method, m._sum.amount ?? new Prisma.Decimal(0)]));
+    const voidCount = sales.filter((s) => s.status === 'VOIDED').length;
 
     return {
       register,
       summary: {
-        totalSales,
-        saleCount: completed.length,
-        voidCount: voided.length,
-        byPaymentMethod: byMethod,
+        // Money taken minus money returned in this session
+        totalSales: Object.values(byPaymentMethod).reduce((a, b) => a.add(b), new Prisma.Decimal(0)),
+        saleCount: sales.length - voidCount,
+        voidCount,
+        byPaymentMethod,
+        expectedCash: register.openingFloat.add(byPaymentMethod.CASH ?? 0),
       },
       sales,
     };

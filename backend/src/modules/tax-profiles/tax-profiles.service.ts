@@ -3,10 +3,11 @@
  * Manage reusable tax rates (VAT, GST, sales tax) for multi-region setups.
  */
 
-import { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../../shared/db.js';
+import { resolveTax } from '../../shared/pricing.js';
 import { AppError } from '../../shared/errors/AppError.js';
 
-const prisma = new PrismaClient();
 
 export class TaxProfilesService {
   async list(activeOnly = true) {
@@ -32,7 +33,7 @@ export class TaxProfilesService {
     rate: number;
     inclusive?: boolean;
   }) {
-    const exists = await prisma.taxProfile.findUnique({ where: { code: data.code } });
+    const exists = await prisma.taxProfile.findUnique({ where: { code: data.code.toUpperCase() } });
     if (exists) throw new AppError('Tax profile code already exists', 409);
     return prisma.taxProfile.create({
       data: {
@@ -75,37 +76,11 @@ export class TaxProfilesService {
     });
     if (!product) throw new AppError('Product not found', 404);
 
-    if (product.taxProfile) {
-      return {
-        rate: Number(product.taxProfile.rate),
-        inclusive: product.taxProfile.inclusive,
-        source: `product-profile:${product.taxProfile.code}`,
-      };
-    }
-
-    if (Number(product.taxRate) > 0) {
-      return {
-        rate: Number(product.taxRate),
-        inclusive: false,
-        source: 'product.taxRate',
-      };
-    }
-
-    if (branchId) {
-      const branch = await prisma.branch.findUnique({
-        where: { id: branchId },
-        include: { taxProfile: true },
-      });
-      if (branch?.taxProfile) {
-        return {
-          rate: Number(branch.taxProfile.rate),
-          inclusive: branch.taxProfile.inclusive,
-          source: `branch-profile:${branch.taxProfile.code}`,
-        };
-      }
-    }
-
-    return { rate: 0, inclusive: false, source: 'none' };
+    const branch = branchId
+      ? await prisma.branch.findUnique({ where: { id: branchId }, include: { taxProfile: true } })
+      : null;
+    const tax = resolveTax(product, branch);
+    return { ...tax, rate: Number(tax.rate) };
   }
 }
 

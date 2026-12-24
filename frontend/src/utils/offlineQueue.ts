@@ -1,106 +1,45 @@
-/**
- * Offline sales queue using IndexedDB.
- * Queues failed sale requests when offline and retries when back online.
- */
-
-const DB_NAME = 'pos-enterprise'
-const STORE = 'pendingSales'
-const VERSION = 1
+/** Sales made while the server was away. They are sent again until the server takes them. */
+import { api, ApiError, errorText } from '../api'
+import { run } from './offlineDb'
 
 export interface PendingSale {
+  /** Also the sale's clientRef: the server stores each one only once */
   id: string
-  payload: unknown
+  payload: Record<string, unknown>
   createdAt: string
   attempts: number
+  total?: string
   lastError?: string
 }
 
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, VERSION)
-    req.onupgradeneeded = () => {
-      const db = req.result
-      if (!db.objectStoreNames.contains(STORE)) {
-        db.createObjectStore(STORE, { keyPath: 'id' })
+export const enqueueSale = (clientRef: string, payload: Record<string, unknown>, total: string) =>
+  run('pendingSales', 'readwrite', (s) =>
+    s.put({ id: clientRef, payload, total, createdAt: new Date().toISOString(), attempts: 0 } satisfies PendingSale))
+
+export const listPending = async (): Promise<PendingSale[]> =>
+  (await run<PendingSale[]>('pendingSales', 'readonly', (s) => s.getAll())).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+
+export const removePending = (id: string) => run('pendingSales', 'readwrite', (s) => s.delete(id))
+
+let flushing: Promise<{ synced: number; failed: number }> | null = null
+
+/** Sends the queue, oldest first. Stops at once when the server is still away. */
+export function flushQueue() {
+  flushing ??= (async () => {
+    let synced = 0
+    let failed = 0
+    for (const item of await listPending()) {
+      try {
+        await api.post('/sales', { ...item.payload, clientRef: item.id, soldAt: item.createdAt })
+        await removePending(item.id)
+        synced++
+      } catch (err) {
+        if (err instanceof ApiError && (err.network || err.status === 401)) break
+        failed++
+        await run('pendingSales', 'readwrite', (s) => s.put({ ...item, attempts: item.attempts + 1, lastError: errorText(err) }))
       }
     }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error)
-  })
-}
-
-export async function enqueueSale(payload: unknown): Promise<PendingSale> {
-  const db = await openDb()
-  const item: PendingSale = {
-    id: `offline-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    payload,
-    createdAt: new Date().toISOString(),
-    attempts: 0,
-  }
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).put(item)
-    tx.oncomplete = () => resolve(item)
-    tx.onerror = () => reject(tx.error)
-  })
-}
-
-export async function listPending(): Promise<PendingSale[]> {
-  const db = await openDb()
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readonly')
-    const req = tx.objectStore(STORE).getAll()
-    req.onsuccess = () => resolve(req.result as PendingSale[])
-    req.onerror = () => reject(req.error)
-  })
-}
-
-export async function removePending(id: string): Promise<void> {
-  const db = await openDb()
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).delete(id)
-    tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error)
-  })
-}
-
-export async function updatePending(item: PendingSale): Promise<void> {
-  const db = await openDb()
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readwrite')
-    tx.objectStore(STORE).put(item)
-    tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error)
-  })
-}
-
-/**
- * Flush queue: POST each pending sale. Returns count synced.
- */
-export async function flushQueue(
-  postSale: (payload: unknown) => Promise<unknown>
-): Promise<{ synced: number; failed: number }> {
-  const pending = await listPending()
-  let synced = 0
-  let failed = 0
-
-  for (const item of pending) {
-    try {
-      await postSale(item.payload)
-      await removePending(item.id)
-      synced++
-    } catch (err: any) {
-      item.attempts += 1
-      item.lastError = err?.message ?? 'Unknown error'
-      await updatePending(item)
-      failed++
-    }
-  }
-
-  return { synced, failed }
-}
-
-export function isOnline(): boolean {
-  return typeof navigator !== 'undefined' ? navigator.onLine : true
+    return { synced, failed }
+  })().finally(() => { flushing = null })
+  return flushing
 }

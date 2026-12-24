@@ -1,20 +1,21 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { idSchema, pageQuery } from '../../shared/validation.js';
 import { purchasesService } from './purchases.service.js';
 import { authenticate, authorize } from '../../middleware/auth.middleware.js';
 import { Role, PurchaseStatus } from '@prisma/client';
-import { assertBranchAccess, resolveAuthorizedBranch } from '../../shared/authorization/branch.js';
+import { assertBranchAccess, readableBranch } from '../../shared/authorization/branch.js';
 
 const router = Router();
 router.use(authenticate);
 
 const createSchema = z.object({
-  supplierId: z.string().cuid(),
-  branchId: z.string().cuid(),
+  supplierId: idSchema,
+  branchId: idSchema,
   items: z
     .array(
       z.object({
-        productId: z.string().cuid(),
+        productId: idSchema,
         quantity: z.number().positive(),
         unitCost: z.number().min(0),
         taxRate: z.number().min(0).max(100).optional(),
@@ -29,7 +30,7 @@ const receiveSchema = z.object({
   items: z
     .array(
       z.object({
-        purchaseItemId: z.string().cuid(),
+        purchaseItemId: idSchema,
         quantity: z.number().positive(),
         lotNumber: z.string().optional(),
         expiryDate: z.string().datetime().optional(),
@@ -42,13 +43,9 @@ router.get('/', authorize(Role.ADMIN, Role.MANAGER, Role.INVENTORY), async (req,
   try {
     const data = await purchasesService.list({
       branchId:
-        resolveAuthorizedBranch(
-          req.user!,
-          req.query.branchId as string | undefined,
-        ) ?? undefined,
-      status: req.query.status as PurchaseStatus | undefined,
-      page: req.query.page ? Number(req.query.page) : 1,
-      limit: req.query.limit ? Number(req.query.limit) : 30,
+        readableBranch(req.user!, req.query.branchId),
+      status: z.enum(PurchaseStatus).optional().parse(req.query.status || undefined),
+      ...pageQuery(req.query, 30),
     });
     res.json({ success: true, data });
   } catch (err) {
@@ -112,5 +109,13 @@ router.post(
     }
   }
 );
+
+router.post('/:id/cancel', authorize(Role.ADMIN, Role.MANAGER), async (req, res, next) => {
+  try {
+    res.json({ success: true, data: await purchasesService.cancel({ id: req.params.id as string, user: req.user! }) });
+  } catch (err) {
+    next(err);
+  }
+});
 
 export default router;

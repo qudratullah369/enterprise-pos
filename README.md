@@ -1,260 +1,83 @@
-# Enterprise POS System
+# Enterprise POS
 
-**Full-featured Point of Sale** with inventory management, **true FIFO costing**, multi-branch support, role-based access, and comprehensive reporting.
+Point of sale for shops: selling, stock with true FIFO cost, purchases, returns, cash registers, several branches, staff roles and reports.
 
-Built for supermarkets, pharmacies, restaurants, retail stores and multi-branch businesses.
+Node.js + Express + Prisma + PostgreSQL · React + Vite · TypeScript
 
----
+## Start it (Windows)
 
-## Tech Stack
+Needed once: [Node.js 22+](https://nodejs.org) and [PostgreSQL 16+](https://www.postgresql.org/download/windows/).
 
-| Layer        | Technology                          |
-|--------------|-------------------------------------|
-| Backend      | Node.js + Express + TypeScript      |
-| ORM          | Prisma                              |
-| Database     | PostgreSQL                          |
-| Auth         | JWT + bcrypt + Role-based (RBAC)    |
-| Frontend     | React + TypeScript + Vite           |
-| Architecture | Clean Architecture + Service layer  |
-| Deployment   | Docker Compose                      |
+Double-click **Start POS.bat**. The first start takes a few minutes: it makes its own database inside `.local`, builds the app and opens <http://localhost:4000>. There you name your shop and choose your own email and password. After that:
 
----
+1. **Settings** – add your staff, branches and tax.
+2. **Products** – add products with price, cost and opening stock.
+3. **Open Register** – count the cash in the drawer, then sell on **Terminal**.
 
-## Current Status
+Keep the window open while selling; Ctrl+C stops the POS. After an update of the code, just start it again.
 
-### Implemented
+### Other tills on the same network
 
-| Module | Features |
-|--------|----------|
-| **Auth** | Login, JWT, `/me`, RBAC (Admin / Manager / Cashier / Inventory / Accountant) |
-| **Products** | CRUD, barcode & SKU lookup, search, pagination, low-stock alerts, stock valuation |
-| **Inventory (FIFO)** | Create lots, consume oldest-first, exact COGS via `FifoConsumption`, restore on void/refund, valuation |
-| **Sales** | Multi-item sales, discounts, taxes, payment methods, auto invoice numbers, void + stock restore |
-| **Returns / Refunds** | Full & partial refunds with proportional FIFO stock restore + negative payment records |
-| **Cash Registers** | Open / close sessions, expected-cash calculation, shift summary, manager override |
-| **Categories** | Hierarchical CRUD, tree view, cycle protection, product-count guards |
-| **Purchases** | Create PO, receive (full/partial) → creates FIFO lots, stock movements, last-cost update |
-| **Customers** | CRUD + search |
-| **Suppliers** | CRUD + search |
-| **Reports** | Daily sales report (with COGS & gross profit), Inventory valuation (FIFO) |
-| **Receipts** | ESC/POS binary + HTML + plain text; browser Print / Save as PDF |
-| **Exports** | CSV download for daily sales & inventory valuation (Excel-compatible) |
-| **Dashboard** | Today KPIs, top products bar chart, recent sales with receipt links |
-| **Branches** | Multi-branch CRUD, summary stats, frontend branch switcher |
-| **Offline Queue** | IndexedDB sales queue — works offline, auto-syncs when back online |
-| **Docker** | Multi-stage Dockerfiles (backend + frontend/nginx), full compose stack |
-| **CI** | GitHub Actions: typecheck + build backend/frontend + Docker image build |
-| **Offline Catalog** | Products cached in IndexedDB — search & barcode work offline |
-| **Role UI Gating** | Nav tabs filtered by role (Cashier / Manager / Accountant / Admin) |
-| **Sales Trend** | 7-day sales bar chart on dashboard |
-| **Printer Bridge** | ESC/POS drivers: log (dev), network TCP:9100, file dump |
-| **Unit Tests** | Vitest: ESC/POS builder + FIFO consumption math |
-| **Tax Profiles** | VAT/GST profiles; branch default + product override; resolve endpoint |
-| **Multi-currency** | Branch `currencyCode` / `currencySymbol` (USD, PKR, …) |
-| **WebUSB Print** | Browser → USB thermal printer (Chrome/Edge) |
-| **E2E** | Playwright: health, login, POS smoke |
-| **Seed** | HQ (USD) + Downtown (PKR), VAT17/GST5, Admin, Cashier, sample products |
+In `backend/.env` set `HOST=0.0.0.0`, start again, allow Node.js in the Windows firewall for private networks, and open `http://<this computer's address>:4000` on the other tills. Traffic is plain http: use it only inside your own network. USB receipt printers work only on the computer that runs the server, because browsers allow USB on `localhost` or https only.
 
-### Next / Optional
+### Backup
 
-- Full offline inventory quantity sync
-- FX conversion rates between branch currencies
-- Playwright in CI + more sale flows
-- Remember last WebUSB printer
+| Command | |
+|---|---|
+| `.\backup-pos.ps1` | Copy of all data in `.local\backups` |
+| `.\backup-pos.ps1 -To E:\` | The same on a USB drive or another folder |
+| `.\restore-pos.ps1 -File <copy>` | Replaces all data with a copy (saves the present data first) |
 
----
+One copy is also made on the first start of each day; the newest 30 are kept. **A copy on the same disk does not help when the disk fails**: regularly make one on another drive. Keep `backend\.env` safe too; it holds the database password.
 
-## Project Structure
+If Windows refuses to run the scripts, use `powershell -ExecutionPolicy Bypass -File .\backup-pos.ps1`.
 
-```
-pos-enterprise/
-├── backend/
-│   ├── prisma/
-│   │   ├── schema.prisma          # Full data model with FIFO lots
-│   │   └── seed.ts
-│   ├── src/
-│   │   ├── config/
-│   │   ├── middleware/            # auth, error
-│   │   ├── modules/
-│   │   │   ├── auth/
-│   │   │   ├── products/
-│   │   │   ├── sales/                 # + refunds
-│   │   │   ├── purchases/
-│   │   │   ├── inventory/
-│   │   │   │   └── fifo.service.ts   ⭐ Core FIFO engine
-│   │   │   ├── cash-registers/        # open / close / summary
-│   │   │   ├── categories/            # hierarchical
-│   │   │   ├── receipts/              # ESC/POS + HTML
-│   │   │   ├── branches/              # multi-branch
-│   │   │   ├── customers/
-│   │   │   ├── suppliers/
-│   │   │   └── reports/               # + dashboard + CSV export
-│   │   └── Dockerfile                 # multi-stage
-├── frontend/
-│   ├── Dockerfile                     # nginx multi-stage
-│   ├── nginx.conf
-│   └── src/utils/offlineQueue.ts      # IndexedDB queue
-├── docker/docker-compose.yml
-├── .github/workflows/ci.yml
-
-
-│   │   ├── shared/
-│   │   ├── app.ts
-│   │   └── server.ts
-│   ├── package.json
-│   └── tsconfig.json
-├── frontend/                      # React + Vite POS UI
-├── docker/
-│   └── docker-compose.yml
-└── docs/
-```
-
----
-
-## Quick Start
-
-### 1. Database
+## Start it with Docker
 
 ```bash
 cd docker
-docker compose up -d
+cp .env.example .env      # fill in POSTGRES_PASSWORD and JWT_SECRET
+docker compose up -d --build
 ```
 
-### 2. Backend
+Open <http://localhost:8080>. The database is updated by itself on every start.
+
+## Who can do what
+
+| | Admin | Manager | Cashier | Inventory | Accountant |
+|---|---|---|---|---|---|
+| Sell, return goods, own register | ✓ | ✓ | ✓ | | |
+| Change a price, give a discount, void a sale | ✓ | ✓ | | | |
+| Products, stock, purchases, suppliers | ✓ | ✓ | | ✓ | |
+| Reports | ✓ | ✓ | | | ✓ |
+| Staff and branches | ✓ | | | | |
+
+Staff with a branch see only that branch. The exact rules are in the `authorize(...)` calls of each `*.routes.ts`.
+
+## Good to know
+
+- **Stock cost is FIFO.** Receiving goods makes a lot with its cost; a sale uses the oldest lots first; a return or void puts the goods back in the same lots. Selling more than is in stock is refused.
+- **Tax**: the product's own profile, else its own rate, else the branch's profile.
+- **Expected cash** in a register = opening cash + cash sales − cash given back.
+- **Offline**: when the server cannot be reached, the terminal goes on selling from its saved product list, and sends the sales once the server is back, each exactly once. The page itself must already be open. A waiting sale the server refuses (for example sold out meanwhile) stays in the list behind the Online/Offline button.
+- **Receipt printer**: *Print* uses any printer of the computer. For a network thermal printer set `PRINTER_HOST` in `backend/.env`.
+- **Not included**: selling on credit (udhaar ledger), currency conversion between branches.
+
+## Development
 
 ```bash
-cd backend
-
-cp .env.example .env
-# DATABASE_URL=postgresql://pos:possecret@localhost:5432/pos_enterprise?schema=public
-# JWT_SECRET=change-me-to-a-very-long-random-secret-at-least-32-chars
-
-npm install
-npx prisma generate
-npx prisma migrate dev --name init
-npx tsx prisma/seed.ts
-npm run dev
+cd backend && npm ci && cp .env.example .env   # fill in; set NODE_ENV=development
+npx prisma generate && npx prisma migrate deploy
+npm run dev                                    # :4000
+cd ../frontend && npm ci && npm run dev        # :5173, passes /api on to :4000
 ```
 
-API: `http://localhost:4000`
+`npm run prisma:seed` in `backend` adds **demo** data with public passwords (`admin@pos.local` / `admin123`, `cashier@pos.local` / `cashier123`). Use it only in a database for trying things out.
 
-### 3. Frontend
+| Test | Command | Needs |
+|---|---|---|
+| Rules and money | `backend`: `npm test` | – |
+| Services on a real database | `backend`: `npm run test:integration` | PostgreSQL; uses `pos_enterprise_test` only |
+| A whole shop day in a browser | `e2e`: `npm ci`, then `npm test` | both parts built; `npx playwright install chromium`, or `PW_CHANNEL=msedge` |
 
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-UI: `http://localhost:5173` (proxies `/api` → backend)
-
-### 4. Full stack with Docker (production-style)
-
-```bash
-cd docker
-
-# Start Postgres only first, then migrate + seed
-docker compose up -d db
-docker compose --profile tools run --rm migrate
-
-# Build & start backend + frontend
-docker compose up -d --build backend frontend
-```
-
-- Frontend: `http://localhost:8080`
-- Backend API: `http://localhost:4000`
-- Health: `http://localhost:4000/health`
-
-### 5. Unit tests
-
-```bash
-cd backend
-npm install -D vitest   # if not already installed
-npx vitest run
-```
-
-### 6. E2E (Playwright)
-
-```bash
-# Terminals: backend :4000 + frontend :5173 must be running
-cd e2e
-npm install
-npx playwright install chromium
-npm test
-```
-
-After schema changes (currency / tax profiles):
-
-```bash
-cd backend
-npx prisma migrate dev --name multi_currency_tax_profiles
-npx tsx prisma/seed.ts
-```
-
----
-
-## Key API Endpoints
-
-| Method | Path | Description | Roles |
-|--------|------|-------------|-------|
-| POST | `/api/auth/login` | Login | Public |
-| GET | `/api/auth/me` | Current user | Authenticated |
-| GET | `/api/products` | List / search products | Authenticated |
-| GET | `/api/products/barcode/:code` | Barcode lookup | Authenticated |
-| GET | `/api/products/low-stock` | Low stock items | Admin/Manager/Inventory |
-| POST | `/api/products` | Create product | Admin/Manager/Inventory |
-| POST | `/api/sales` | Create sale (FIFO COGS) | Cashier+ |
-| POST | `/api/sales/:id/void` | Void + restore stock | Manager/Admin |
-| POST | `/api/sales/:id/refund` | Full / partial refund + FIFO restore | Cashier+ |
-| POST | `/api/cash-registers/open` | Open cash drawer session | Cashier+ |
-| GET | `/api/cash-registers/me/open` | Current open session | Authenticated |
-| POST | `/api/cash-registers/:id/close` | Close session + expected cash | Cashier+ |
-| GET | `/api/cash-registers/:id/summary` | Shift sales summary | Cashier+ |
-| GET/POST | `/api/categories` | Categories (flat + tree) | Authenticated / Manager |
-| POST | `/api/purchases` | Create purchase order | Admin/Manager/Inventory |
-| POST | `/api/purchases/:id/receive` | Receive stock → FIFO lots | Admin/Manager/Inventory |
-| GET | `/api/reports/daily-sales` | Daily sales + COGS + profit | Admin/Manager/Accountant |
-| GET | `/api/reports/inventory-valuation` | FIFO inventory valuation | Admin/Manager/Accountant |
-| GET | `/api/reports/dashboard` | Today KPIs, top products, recent sales | Cashier+ |
-| GET | `/api/reports/export/daily-sales.csv` | CSV export (Excel) | Admin/Manager/Accountant |
-| GET | `/api/reports/export/inventory.csv` | Inventory valuation CSV | Admin/Manager/Accountant |
-| GET | `/api/receipts/:saleId` | ESC/POS + HTML + text receipt | Cashier+ |
-| GET | `/api/receipts/:saleId/html` | Printable HTML receipt | Cashier+ |
-| GET | `/api/receipts/:saleId/escpos` | Raw ESC/POS binary | Cashier+ |
-| GET/POST | `/api/branches` | List / create branches | Authenticated / Admin |
-| GET | `/api/branches/:id/summary` | Branch KPIs | Authenticated |
-| POST | `/api/printers/receipts/:saleId` | Send ESC/POS to printer (log/network/file) | Cashier+ |
-| GET/POST | `/api/tax-profiles` | Tax profiles (VAT/GST) | Accountant+ |
-| GET | `/api/tax-profiles/resolve/:productId` | Effective tax rate for product | Authenticated |
-| GET/POST | `/api/customers` | Customers | Cashier+ |
-| GET/POST | `/api/suppliers` | Suppliers | Admin/Manager/Inventory |
-
----
-
-## FIFO How it works
-
-1. **Purchase / Receive** → new `InventoryLot` with `unitCost` + `receivedAt`.
-2. **Sale** → `FifoService.consume()` selects lots ordered by `receivedAt ASC`, reduces quantity, writes `FifoConsumption` records linked to the `SaleItem`.
-3. **COGS** on the sale line = sum of (qty × unitCost) from the consumptions.
-4. **Void / Return** → quantities restored to the original lots.
-
-This produces accurate gross profit even when purchase prices change over time.
-
----
-
-## Default Seed Credentials
-
-| Role | Email | Password |
-|------|-------|----------|
-| Admin | admin@pos.local | admin123 |
-| Cashier | cashier@pos.local | cashier123 |
-
----
-
-## Architecture Notes
-
-- **Clean separation**: Routes → Service → Prisma
-- **Transactions** around sales and stock receive for consistency
-- **Decimal** arithmetic via Prisma Decimal for money & quantities
-- **RBAC** enforced at route level with `authorize(...roles)`
-- **Branch-scoped** data where relevant
+GitHub Actions runs all of them and starts the Docker version on every push.

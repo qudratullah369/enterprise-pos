@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { idSchema, pageQuery } from '../../shared/validation.js';
 import { customersService } from './customers.service.js';
 import { authenticate, authorize } from '../../middleware/auth.middleware.js';
+import { readableBranch, resolveAuthorizedBranch } from '../../shared/authorization/branch.js';
 import { Role } from '@prisma/client';
 
 const router = Router();
@@ -13,16 +15,15 @@ const createSchema = z.object({
   email: z.string().email().optional(),
   phone: z.string().max(30).optional(),
   address: z.string().optional(),
-  branchId: z.string().cuid().optional(),
+  branchId: idSchema.optional(),
 });
 
 router.get('/', async (req, res, next) => {
   try {
     const data = await customersService.list({
       search: req.query.search as string | undefined,
-      branchId: (req.query.branchId as string) || req.user?.branchId || undefined,
-      page: req.query.page ? Number(req.query.page) : 1,
-      limit: req.query.limit ? Number(req.query.limit) : 50,
+      branchId: readableBranch(req.user!, req.query.branchId),
+      ...pageQuery(req.query, 50),
     });
     res.json({ success: true, data });
   } catch (err) {
@@ -33,7 +34,7 @@ router.get('/', async (req, res, next) => {
 router.get('/:id', async (req, res, next) => {
   try {
     const id = req.params.id as string;
-    const data = await customersService.findById(id);
+    const data = await customersService.findById(id, req.user!);
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -43,7 +44,7 @@ router.get('/:id', async (req, res, next) => {
 router.post('/', authorize(Role.ADMIN, Role.MANAGER, Role.CASHIER), async (req, res, next) => {
   try {
     const body = createSchema.parse(req.body);
-    const data = await customersService.create(body);
+    const data = await customersService.create({ ...body, branchId: resolveAuthorizedBranch(req.user!, body.branchId) ?? undefined });
     res.status(201).json({ success: true, data });
   } catch (err) {
     next(err);
@@ -53,12 +54,13 @@ router.post('/', authorize(Role.ADMIN, Role.MANAGER, Role.CASHIER), async (req, 
 router.patch('/:id', authorize(Role.ADMIN, Role.MANAGER), async (req, res, next) => {
   try {
     const body = createSchema
+      .omit({ branchId: true })
       .partial()
       .extend({ isActive: z.boolean().optional() })
       .parse(req.body);
 
     const id = req.params.id as string;
-    const data = await customersService.update(id, body);
+    const data = await customersService.update(id, body, req.user!);
 
     res.json({ success: true, data });
   } catch (err) {

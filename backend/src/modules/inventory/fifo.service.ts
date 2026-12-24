@@ -10,10 +10,10 @@
  * - Cost of Goods Sold is calculated precisely from the lots that were actually used.
  */
 
-import { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../../shared/db.js';
 import { AppError } from '../../shared/errors/AppError.js';
 
-const prisma = new PrismaClient();
 
 export interface ConsumeResult {
   totalCost: Prisma.Decimal;
@@ -29,16 +29,17 @@ export class FifoService {
   /**
    * Consume quantity of a product from a branch using FIFO.
    * Returns the total cost of goods and the list of lot consumptions.
-   * Throws if insufficient stock.
+   * Throws if insufficient stock. The caller must hold the ledger lock.
    */
   async consume(
     productId: string,
     branchId: string,
     quantity: number | Prisma.Decimal,
-    saleItemId: string,
-    tx?: Prisma.TransactionClient
+    /** null for damage, expiry and corrections, which have no sale line */
+    saleItemId: string | null,
+    client: Prisma.TransactionClient,
+    productName = 'this product'
   ): Promise<ConsumeResult> {
-    const client = tx ?? prisma;
     const qtyNeeded = new Prisma.Decimal(quantity);
 
     if (qtyNeeded.lte(0)) {
@@ -52,8 +53,7 @@ export class FifoService {
         branchId,
         quantity: { gt: 0 },
       },
-      orderBy: { receivedAt: 'asc' },
-      // lock rows if using serializable / for update (PostgreSQL)
+      orderBy: [{ receivedAt: 'asc' }, { id: 'asc' }],
     });
 
     let remaining = qtyNeeded;
@@ -76,7 +76,7 @@ export class FifoService {
       });
 
       // Record the exact consumption for audit & COGS
-      await client.fifoConsumption.create({
+      if (saleItemId) await client.fifoConsumption.create({
         data: {
           saleItemId,
           inventoryLotId: lot.id,
@@ -98,7 +98,7 @@ export class FifoService {
 
     if (remaining.gt(0)) {
       throw new AppError(
-        `Insufficient stock for product ${productId}. Short by ${remaining.toString()}`,
+        `Not enough stock of ${productName}. Available: ${qtyNeeded.sub(remaining).toString()}`,
         400
       );
     }

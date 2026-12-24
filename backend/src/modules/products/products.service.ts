@@ -3,11 +3,13 @@
  * CRUD + barcode / SKU lookup + stock summary
  */
 
-import { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
+import { prisma } from '../../shared/db.js';
 import { AppError } from '../../shared/errors/AppError.js';
+import { resolveTax } from '../../shared/pricing.js';
+import { assertProductReadable, assertProductWritable, BranchScopedUser } from '../../shared/authorization/branch.js';
 import { fifoService } from '../inventory/fifo.service.js';
 
-const prisma = new PrismaClient();
 
 export interface CreateProductInput {
   sku: string;
@@ -21,7 +23,8 @@ export interface CreateProductInput {
   taxRate?: number;
   reorderLevel?: number;
   trackInventory?: boolean;
-  branchId?: string;
+  branchId?: string | null;
+  taxProfileId?: string | null;
 }
 
 export interface UpdateProductInput {
@@ -37,10 +40,13 @@ export interface UpdateProductInput {
   reorderLevel?: number;
   isActive?: boolean;
   trackInventory?: boolean;
+  taxProfileId?: string | null;
+  branchId?: string | null;
 }
 
 export class ProductsService {
-  async create(data: CreateProductInput) {
+  async create(data: CreateProductInput, user: BranchScopedUser) {
+    assertProductWritable({ branchId: data.branchId }, user);
     const existing = await prisma.product.findFirst({
       where: {
         OR: [
@@ -67,14 +73,17 @@ export class ProductsService {
         reorderLevel: data.reorderLevel ?? 10,
         trackInventory: data.trackInventory ?? true,
         branchId: data.branchId,
+        taxProfileId: data.taxProfileId,
       },
       include: { category: true },
     });
   }
 
-  async update(id: string, data: UpdateProductInput) {
+  async update(id: string, data: UpdateProductInput, user: BranchScopedUser) {
     const product = await prisma.product.findUnique({ where: { id } });
     if (!product) throw new AppError('Product not found', 404);
+    assertProductWritable(product, user);
+    if (data.branchId !== undefined) assertProductWritable({ branchId: data.branchId }, user);
 
     if (data.sku || data.barcode) {
       const conflict = await prisma.product.findFirst({
@@ -101,35 +110,43 @@ export class ProductsService {
     });
   }
 
-  async findById(id: string) {
-    const product = await prisma.product.findUnique({
-      where: { id },
-      include: { category: true },
+  async findById(id: string, user: BranchScopedUser) {
+    const product = await prisma.product.findUnique({ where: { id }, include: { category: true } });
+    if (!product) throw new AppError('Product not found', 404);
+    assertProductReadable(product, user);
+    return product;
+  }
+
+  /** One sellable product by barcode or SKU, as the till needs it. */
+  async lookup(key: { barcode: string } | { sku: string }, branchId?: string) {
+    const product = await prisma.product.findFirst({
+      where: { ...key, isActive: true, ...(branchId ? { OR: [{ branchId }, { branchId: null }] } : {}) },
+      include: { category: true, taxProfile: true },
     });
     if (!product) throw new AppError('Product not found', 404);
-    return product;
+    return (await this.withStockAndTax([product], branchId))[0];
   }
 
-  async findByBarcode(barcode: string) {
-    const product = await prisma.product.findUnique({
-      where: { barcode },
-      include: { category: true },
+  /** Adds stock on hand and the tax that really applies at the branch. */
+  private async withStockAndTax<T extends Prisma.ProductGetPayload<{ include: { taxProfile: true } }>>(products: T[], branchId?: string) {
+    const [stock, branch] = await Promise.all([
+      prisma.inventoryLot.groupBy({
+        by: ['productId'],
+        where: { productId: { in: products.map((p) => p.id) }, ...(branchId ? { branchId } : {}) },
+        _sum: { quantity: true },
+      }),
+      branchId ? prisma.branch.findUnique({ where: { id: branchId }, include: { taxProfile: true } }) : null,
+    ]);
+    const onHand = new Map(stock.map((s) => [s.productId, s._sum.quantity]));
+    return products.map((p) => {
+      const tax = resolveTax(p, branch);
+      return {
+        ...p,
+        quantityOnHand: onHand.get(p.id) ?? new Prisma.Decimal(0),
+        effectiveTaxRate: tax.rate,
+        taxInclusive: tax.inclusive,
+      };
     });
-    if (!product || !product.isActive) {
-      throw new AppError('Product not found for barcode', 404);
-    }
-    return product;
-  }
-
-  async findBySku(sku: string) {
-    const product = await prisma.product.findUnique({
-      where: { sku },
-      include: { category: true },
-    });
-    if (!product || !product.isActive) {
-      throw new AppError('Product not found for SKU', 404);
-    }
-    return product;
   }
 
   async list(params: {
@@ -141,26 +158,28 @@ export class ProductsService {
     limit?: number;
   }) {
     const page = params.page ?? 1;
-    const limit = Math.min(params.limit ?? 50, 100);
+    const limit = Math.min(params.limit ?? 50, 500);
     const skip = (page - 1) * limit;
 
     const where: Prisma.ProductWhereInput = {};
     if (params.isActive !== undefined) where.isActive = params.isActive;
     if (params.categoryId) where.categoryId = params.categoryId;
-    if (params.branchId) where.OR = [{ branchId: params.branchId }, { branchId: null }];
+    const and: Prisma.ProductWhereInput[] = [];
+    if (params.branchId) and.push({ OR: [{ branchId: params.branchId }, { branchId: null }] });
     if (params.search) {
-      where.OR = [
+      and.push({ OR: [
         { name: { contains: params.search, mode: 'insensitive' } },
         { sku: { contains: params.search, mode: 'insensitive' } },
         { barcode: { contains: params.search, mode: 'insensitive' } },
-      ];
+      ] });
     }
+    where.AND = and;
 
     const [items, total] = await Promise.all([
       prisma.product.findMany({
         where,
-        include: { category: true },
-        orderBy: { name: 'asc' },
+        include: { category: true, taxProfile: true },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
         skip,
         take: limit,
       }),
@@ -168,7 +187,7 @@ export class ProductsService {
     ]);
 
     return {
-      items,
+      items: await this.withStockAndTax(items, params.branchId),
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     };
   }

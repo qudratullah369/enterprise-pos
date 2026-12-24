@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { idSchema, pageQuery } from '../../shared/validation.js';
 import { categoriesService } from './categories.service.js';
 import { authenticate, authorize } from '../../middleware/auth.middleware.js';
 import { Role } from '@prisma/client';
@@ -10,13 +11,13 @@ router.use(authenticate);
 const createSchema = z.object({
   name: z.string().min(1).max(120),
   description: z.string().max(500).optional(),
-  parentId: z.string().cuid().optional(),
+  parentId: idSchema.optional(),
 });
 
 const updateSchema = z.object({
   name: z.string().min(1).max(120).optional(),
   description: z.string().max(500).nullable().optional(),
-  parentId: z.string().cuid().nullable().optional(),
+  parentId: idSchema.nullable().optional(),
 });
 
 /** Tree view (roots + nested children) */
@@ -40,8 +41,7 @@ router.get('/', async (req, res, next) => {
     const data = await categoriesService.list({
       search: req.query.search as string | undefined,
       parentId,
-      page: req.query.page ? Number(req.query.page) : 1,
-      limit: req.query.limit ? Number(req.query.limit) : 100,
+      ...pageQuery(req.query, 100),
     });
     res.json({ success: true, data });
   } catch (err) {

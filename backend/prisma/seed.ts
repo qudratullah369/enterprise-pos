@@ -1,5 +1,6 @@
 /**
- * Seed script – creates initial branch, admin user, sample products and inventory lots
+ * DEMO data only: its passwords are public. A real shop starts with the setup page instead.
+ * Creates two branches, demo users, sample products and inventory lots
  * Run: npx tsx prisma/seed.ts
  */
 
@@ -9,6 +10,9 @@ import bcrypt from 'bcryptjs';
 const prisma = new PrismaClient();
 
 async function main() {
+  if ((await prisma.user.count()) > 0 && !(await prisma.user.findUnique({ where: { email: 'admin@pos.local' } }))) {
+    throw new Error('This database belongs to a real shop. Demo data was not added.');
+  }
   console.log('🌱 Seeding database...');
 
   // Tax profiles
